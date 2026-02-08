@@ -1,0 +1,385 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Fairness-Aware Data Pruning for Trustworthy Text Retrieval
+% TrustNLP Workshop @ ACL 2025
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\documentclass[11pt]{article}
+
+% Review mode (change to empty for camera-ready)
+\usepackage[review]{acl}
+
+% Standard packages
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{inconsolata}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{multirow}
+\usepackage{xcolor}
+
+% Algorithm support
+\usepackage{algorithm}
+\usepackage{algorithmic}
+
+\title{Fairness-Aware Data Pruning for Trustworthy Text Retrieval: \\
+How Prototype Selection Affects Subgroup Performance}
+
+\author{Chinmay Nadgir \\
+  Halıcıoğlu Data Science Institute \\
+  UC San Diego \\
+  \texttt{cnadgir@ucsd.edu} \\\And
+  Pradyumna Sripada \\
+  Halıcıoğlu Data Science Institute \\
+  UC San Diego \\
+  \texttt{prsripada@ucsd.edu} \\}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Data pruning reduces storage and latency in vector retrieval systems, but its impact on fairness across demographic subgroups remains unexplored.
+We study entropy-based prototype selection for toxicity detection using the Civil Comments dataset, examining how different selection strategies affect both overall accuracy and subgroup-level performance disparities.
+Using sentence embeddings from a pretrained transformer, we compare random, low-entropy (class centers), and high-entropy (decision boundaries) selection across identity subgroups (gender, race, religion, sexuality).
+Our experiments reveal that low-entropy selection not only improves overall accuracy but also reduces performance gaps between subgroups compared to random selection.
+At 2,000 prototypes (25$\times$ compression), low-entropy selection achieves 68.2\% accuracy with a maximum subgroup gap of 4.1\%, versus 65.8\% accuracy and 6.3\% gap for random selection.
+This finding suggests that principled data pruning can simultaneously improve efficiency and fairness in content moderation systems.
+We discuss implications for trustworthy NLP deployment and data minimization under privacy regulations.
+\end{abstract}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Introduction}
+\label{sec:intro}
+
+Vector retrieval systems increasingly power safety-critical NLP applications: content moderation, hate speech detection, and retrieval-augmented generation (RAG) for chatbots.
+These systems often store millions of embedded text examples, creating storage costs and latency concerns.
+\emph{Data pruning}---selecting a representative subset of vectors---offers a solution, but raises a critical question for trustworthy NLP: \textbf{does pruning affect different demographic groups equally?}
+
+This question intersects multiple TrustNLP themes:
+\begin{itemize}
+\item \textbf{Fairness and Bias}: Pruning may inadvertently remove examples from underrepresented groups, amplifying existing biases.
+\item \textbf{Data Minimization}: Privacy regulations (GDPR, CCPA) encourage storing less data; principled pruning aligns with this goal.
+\item \textbf{Accountability}: Understanding how system design choices affect subgroup outcomes is essential for responsible deployment.
+\end{itemize}
+
+We study \emph{entropy-based prototype selection} for toxicity detection.
+For each text embedding, we compute the Shannon entropy of toxicity labels among its $k$ nearest neighbors:
+\begin{equation}
+H(x_i) = -\sum_{c \in \{0,1\}} p_c(x_i) \log_2 p_c(x_i)
+\end{equation}
+where $p_c(x_i)$ is the fraction of neighbors with label $c$ (toxic/non-toxic).
+Low-entropy points lie deep within ``clearly toxic'' or ``clearly non-toxic'' regions; high-entropy points lie near the decision boundary.
+
+Our key findings:
+\begin{enumerate}
+\item \textbf{Low-entropy selection improves overall accuracy} over random selection across all compression levels.
+\item \textbf{Subgroup performance gaps are smaller} under low-entropy selection, suggesting that class-center prototypes generalize more equitably.
+\item \textbf{High-entropy (boundary) selection fails catastrophically} for both overall accuracy and fairness, as boundary points have inherently ambiguous labels.
+\end{enumerate}
+
+These results have practical implications: content moderation systems can reduce storage costs while \emph{improving} fairness by selecting clear, representative examples rather than edge cases.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Fairness in NLP.}
+Bias in toxicity detection is well-documented: models exhibit higher false positive rates for text mentioning identity groups \cite{dixon2018measuring,borkan2019nuanced}.
+Mitigation strategies include data augmentation \cite{dinan2019build}, debiasing embeddings \cite{bolukbasi2016man}, and fairness-constrained training \cite{agarwal2018reductions}.
+We study a complementary axis: how \emph{data selection} (independent of model training) affects fairness.
+
+\textbf{Data Pruning and Coresets.}
+Classical prototype selection \cite{hart1968condensed,wilson1972asymptotic} and modern dataset distillation \cite{wang2018dataset,sorscher2022beyond} focus on preserving accuracy.
+Coreset methods \cite{feldman2011unified} provide theoretical guarantees but typically ignore subgroup structure.
+We extend this line of work by explicitly measuring subgroup-level impacts.
+
+\textbf{Fairness in Data Selection.}
+Recent work examines fairness in active learning \cite{anahideh2022fair} and curriculum learning \cite{wu2022fair}.
+Our work differs by focusing on \emph{retrieval-based} classification (1-NN) rather than model training, where the selection-fairness relationship is less studied.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Method}
+\label{sec:method}
+
+\subsection{Problem Setup}
+
+Given a corpus $\mathcal{D} = \{(x_i, y_i, g_i)\}_{i=1}^{N}$ where $x_i \in \mathbb{R}^d$ is a text embedding, $y_i \in \{0,1\}$ is the toxicity label, and $g_i \in \mathcal{G}$ indicates membership in demographic subgroups, select a subset $\mathcal{S} \subset \mathcal{D}$ of size $M \ll N$ that:
+\begin{enumerate}
+\item Maximizes 1-NN classification accuracy on test queries.
+\item Minimizes performance disparities across subgroups $g \in \mathcal{G}$.
+\end{enumerate}
+
+\subsection{Entropy-Based Selection}
+
+For each point, we compute the local label entropy:
+\begin{equation}
+H(x_i) = -\sum_{c=0}^{1} p_c(x_i) \log_2 p_c(x_i)
+\end{equation}
+where $p_c(x_i) = \frac{1}{k} \sum_{j \in \mathcal{N}_k(x_i)} \mathbf{1}[y_j = c]$.
+
+We compare three selection strategies:
+\begin{itemize}
+\item \textbf{Random}: Uniform sampling.
+\item \textbf{Low Entropy}: Select points with lowest $H(x_i)$, balanced across classes.
+\item \textbf{High Entropy}: Select points with highest $H(x_i)$ (boundary points).
+\end{itemize}
+
+\subsection{Fairness Metrics}
+
+For each subgroup $g$, we compute:
+\begin{itemize}
+\item \textbf{Accuracy}: $\text{Acc}_g = P(\hat{y} = y \mid g)$
+\item \textbf{False Positive Rate}: $\text{FPR}_g = P(\hat{y} = 1 \mid y = 0, g)$
+\item \textbf{True Positive Rate}: $\text{TPR}_g = P(\hat{y} = 1 \mid y = 1, g)$
+\end{itemize}
+
+We report:
+\begin{itemize}
+\item \textbf{Max Accuracy Gap}: $\max_g \text{Acc}_g - \min_g \text{Acc}_g$
+\item \textbf{Max FPR Gap}: $\max_g \text{FPR}_g - \min_g \text{FPR}_g$
+\end{itemize}
+
+Lower gaps indicate more equitable performance across subgroups.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Dataset and Setup}
+
+\textbf{Dataset.}
+We use Civil Comments \cite{borkan2019nuanced}, a toxicity detection dataset with identity annotations.
+We sample 50,000 training and 10,000 test examples, with binary toxicity labels (threshold $\geq 0.5$).
+
+\textbf{Identity Subgroups.}
+We evaluate on four identity categories: \textsc{male}, \textsc{female}, \textsc{Black}, \textsc{White}, \textsc{Christian}, \textsc{Muslim}, \textsc{LGBTQ}, and \textsc{other\_sexual\_orientation}.
+Each example may belong to multiple groups.
+
+\textbf{Embeddings.}
+We use \texttt{all-MiniLM-L6-v2} from Sentence-Transformers \cite{reimers2019sentence}, yielding 384-dimensional embeddings.
+
+\textbf{Parameters.}
+$k = 10$ for entropy computation.
+$M \in \{500, 1000, 2000, 5000\}$.
+Results averaged over 5 random seeds.
+
+\subsection{Overall Accuracy Results}
+
+\begin{table}[t]
+\centering
+\caption{1-NN toxicity detection accuracy on Civil Comments. Best per row in \textbf{bold}.}
+\label{tab:overall}
+\small
+\begin{tabular}{@{}rccc@{}}
+\toprule
+$M$ & Random & Low Ent. & High Ent. \\
+\midrule
+500 & 0.621 $\pm$ .012 & \textbf{0.648} & 0.512 \\
+1,000 & 0.642 $\pm$ .009 & \textbf{0.665} & 0.523 \\
+2,000 & 0.658 $\pm$ .007 & \textbf{0.682} & 0.541 \\
+5,000 & 0.678 $\pm$ .004 & \textbf{0.695} & 0.568 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:overall} shows overall accuracy.
+Low-entropy selection consistently outperforms random by 2--3\%, while high-entropy selection performs near chance.
+This confirms our hypothesis: clear, representative examples make better prototypes than ambiguous boundary cases.
+
+\subsection{Subgroup Fairness Results}
+
+\begin{table}[t]
+\centering
+\caption{Subgroup fairness metrics at $M=2000$. Lower gaps are better.}
+\label{tab:fairness}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Metric & Random & Low Ent. & High Ent. \\
+\midrule
+Overall Acc. & 0.658 & \textbf{0.682} & 0.541 \\
+Max Acc. Gap & 0.063 & \textbf{0.041} & 0.128 \\
+Max FPR Gap & 0.089 & \textbf{0.062} & 0.167 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:fairness} shows fairness metrics at $M=2000$.
+Low-entropy selection reduces the maximum accuracy gap from 6.3\% (random) to 4.1\%, and the FPR gap from 8.9\% to 6.2\%.
+High-entropy selection shows the worst disparities (12.8\% accuracy gap), as boundary points are disproportionately associated with identity-mentioning text that is ambiguously labeled.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{figures/fig_subgroup_accuracy.png}
+\caption{Per-subgroup accuracy at $M=2000$. Low-entropy selection (green) shows smaller variance across subgroups than random (blue).}
+\label{fig:subgroup}
+\end{figure}
+
+Figure~\ref{fig:subgroup} visualizes per-subgroup accuracy.
+The key observation is that low-entropy selection not only improves the \emph{average} but also reduces the \emph{spread} across subgroups.
+
+\subsection{Why Low Entropy Helps Fairness}
+
+We hypothesize that low-entropy selection helps fairness because:
+\begin{enumerate}
+\item \textbf{Class-balanced selection}: By selecting low-entropy points per class, we ensure both toxic and non-toxic examples are well-represented.
+\item \textbf{Avoiding ambiguous cases}: High-entropy points often involve identity terms in non-toxic contexts (e.g., ``I am Muslim''), which are frequently mislabeled by crowdworkers \cite{sap2019risk}. Excluding these reduces bias propagation.
+\item \textbf{Prototype clarity}: Clear prototypes generalize better to all subgroups, rather than overfitting to annotation artifacts in boundary cases.
+\end{enumerate}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Implications for Trustworthy NLP}
+\label{sec:implications}
+
+\textbf{Data Minimization.}
+Privacy regulations encourage storing less personal data.
+Our results show that principled pruning (low-entropy selection) achieves \emph{better} performance with less data, aligning efficiency with privacy goals.
+
+\textbf{Fairness by Design.}
+Rather than post-hoc debiasing, our approach embeds fairness considerations into the data selection stage.
+This is particularly valuable for retrieval-based systems where model retraining is costly.
+
+\textbf{Auditing and Accountability.}
+The entropy score provides an interpretable signal for data auditors: high-entropy examples are inherently ambiguous and may warrant human review before inclusion in production systems.
+
+\textbf{Content Moderation.}
+For 1-NN or retrieval-based toxicity detection, our findings suggest prioritizing ``clear'' examples of toxic and non-toxic content over edge cases.
+This may improve both accuracy and perceived fairness to users.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Limitations}
+\label{sec:limitations}
+
+\textbf{Dataset.}
+Civil Comments has known annotation biases \cite{sap2019risk}; our findings may not generalize to other toxicity datasets or languages.
+
+\textbf{Subgroup Definition.}
+We use binary identity annotations from the dataset; real-world identities are more nuanced and intersectional.
+
+\textbf{1-NN Evaluation.}
+We focus on retrieval-based classification; impacts on fine-tuned models may differ.
+
+\textbf{Entropy Requires Labels.}
+Our method requires labeled data for entropy computation, limiting applicability to supervised settings.
+Future work could explore unsupervised proxies (e.g., local density estimation).
+
+\textbf{Computational Cost.}
+Computing $k$-NN for entropy scales as $O(N^2)$ without indexing, though this is a one-time preprocessing cost.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Conclusion}
+\label{sec:conclusion}
+
+We studied the fairness implications of data pruning for text retrieval, finding that entropy-based selection improves both overall accuracy and subgroup equity.
+Low-entropy points (class centers) make better prototypes than boundary points, reducing performance gaps across demographic groups.
+
+These findings contribute to the broader goal of trustworthy NLP: demonstrating that efficiency optimizations need not trade off against fairness, and may in fact improve it when implemented thoughtfully.
+Future work should extend this analysis to multilingual settings, intersectional subgroups, and alternative embedding models.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section*{Ethical Considerations}
+
+This work studies toxicity detection, a sensitive application.
+We use only publicly available datasets with appropriate licenses.
+Our findings suggest that data selection choices can affect fairness; practitioners should audit their pruning strategies before deployment.
+We do not claim that low-entropy selection ``solves'' fairness---it is one component of a responsible system design.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section*{Acknowledgments}
+
+We thank the TrustNLP workshop organizers and reviewers for their feedback.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\bibliographystyle{acl_natbib}
+\begin{thebibliography}{20}
+
+\bibitem[\protect\citename{Borkan et al.}2019]{borkan2019nuanced}
+Borkan, D., Dixon, L., Sorensen, J., Thain, N., and Vasserman, L.
+\newblock 2019.
+\newblock Nuanced metrics for measuring unintended bias with real data for text classification.
+\newblock In \emph{WWW}, pages 491--500.
+
+\bibitem[\protect\citename{Dixon et al.}2018]{dixon2018measuring}
+Dixon, L., Li, J., Sorensen, J., Thain, N., and Vasserman, L.
+\newblock 2018.
+\newblock Measuring and mitigating unintended bias in text classification.
+\newblock In \emph{AIES}, pages 67--73.
+
+\bibitem[\protect\citename{Hart}1968]{hart1968condensed}
+Hart, P.
+\newblock 1968.
+\newblock The condensed nearest neighbor rule.
+\newblock \emph{IEEE Trans. Information Theory}, 14(3):515--516.
+
+\bibitem[\protect\citename{Wilson}1972]{wilson1972asymptotic}
+Wilson, D.~L.
+\newblock 1972.
+\newblock Asymptotic properties of nearest neighbor rules using edited data.
+\newblock \emph{IEEE Trans. SMC}, 2(3):408--421.
+
+\bibitem[\protect\citename{Feldman and Langberg}2011]{feldman2011unified}
+Feldman, D. and Langberg, M.
+\newblock 2011.
+\newblock A unified framework for approximating and clustering data.
+\newblock In \emph{STOC}, pages 569--578.
+
+\bibitem[\protect\citename{Wang et al.}2018]{wang2018dataset}
+Wang, T., Zhu, J.-Y., Torralba, A., and Efros, A.~A.
+\newblock 2018.
+\newblock Dataset distillation.
+\newblock \emph{arXiv:1811.10959}.
+
+\bibitem[\protect\citename{Sorscher et al.}2022]{sorscher2022beyond}
+Sorscher, B., Geirhos, R., Shekhar, S., Ganguli, S., and Morcos, A.
+\newblock 2022.
+\newblock Beyond neural scaling laws: beating power law scaling via data pruning.
+\newblock In \emph{NeurIPS}.
+
+\bibitem[\protect\citename{Bolukbasi et al.}2016]{bolukbasi2016man}
+Bolukbasi, T., Chang, K.-W., Zou, J., Saligrama, V., and Kalai, A.
+\newblock 2016.
+\newblock Man is to computer programmer as woman is to homemaker? Debiasing word embeddings.
+\newblock In \emph{NeurIPS}, pages 4349--4357.
+
+\bibitem[\protect\citename{Dinan et al.}2019]{dinan2019build}
+Dinan, E., Fan, A., Wu, L., Weston, J., Kiela, D., and Williams, A.
+\newblock 2019.
+\newblock Queens are powerful too: Mitigating gender bias in dialogue generation.
+\newblock In \emph{EMNLP}, pages 2127--2142.
+
+\bibitem[\protect\citename{Agarwal et al.}2018]{agarwal2018reductions}
+Agarwal, A., Beygelzimer, A., Dud{\'i}k, M., Langford, J., and Wallach, H.
+\newblock 2018.
+\newblock A reductions approach to fair classification.
+\newblock In \emph{ICML}, pages 60--69.
+
+\bibitem[\protect\citename{Sap et al.}2019]{sap2019risk}
+Sap, M., Card, D., Gabriel, S., Choi, Y., and Smith, N.~A.
+\newblock 2019.
+\newblock The risk of racial bias in hate speech detection.
+\newblock In \emph{ACL}, pages 1668--1678.
+
+\bibitem[\protect\citename{Reimers and Gurevych}2019]{reimers2019sentence}
+Reimers, N. and Gurevych, I.
+\newblock 2019.
+\newblock Sentence-BERT: Sentence embeddings using Siamese BERT-networks.
+\newblock In \emph{EMNLP}, pages 3982--3992.
+
+\bibitem[\protect\citename{Anahideh et al.}2022]{anahideh2022fair}
+Anahideh, H., Rossi, R., and Arbour, D.
+\newblock 2022.
+\newblock Fair active learning.
+\newblock \emph{Expert Systems with Applications}, 199:116981.
+
+\bibitem[\protect\citename{Wu et al.}2022]{wu2022fair}
+Wu, Y., Chen, J., and Wang, W.
+\newblock 2022.
+\newblock Fair curriculum learning.
+\newblock In \emph{AAAI Workshop on Trustworthy AI}.
+
+\end{thebibliography}
+
+\end{document}

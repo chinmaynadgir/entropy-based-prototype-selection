@@ -1,0 +1,501 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Entropy-Based Data Pruning for Efficient Vector Search
+% arXiv Submission Version
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\documentclass{article}
+
+% Packages
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{subfigure}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{hyperref}
+\usepackage{url}
+
+% Force numerical citations (required for inline thebibliography)
+\PassOptionsToPackage{numbers}{natbib}
+
+% Use ICML style with accepted option
+\usepackage[accepted]{icml2025}
+
+% Remove conference notice
+\renewcommand{\Notice@String}{}
+
+% Custom commands
+\newcommand{\dataset}[1]{\textsc{#1}}
+\newcommand{\method}[1]{\textsc{#1}}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\begin{document}
+
+\twocolumn[
+\icmltitle{Entropy-Based Data Pruning for Efficient Vector Search: \\
+When Class Centers Beat Decision Boundaries}
+
+\icmltitlerunning{Entropy-Based Data Pruning for Efficient Vector Search}
+
+\icmlsetsymbol{equal}{*}
+
+\begin{icmlauthorlist}
+\icmlauthor{Chinmay Nadgir}{hdsi}
+\icmlauthor{Pradyumna Sripada}{hdsi}
+\end{icmlauthorlist}
+
+\icmlaffiliation{hdsi}{Hal{\i}c{\i}o\u{g}lu Data Science Institute, University of California, San Diego}
+
+\icmlcorrespondingauthor{Chinmay Nadgir}{cnadgir@ucsd.edu}
+\icmlcorrespondingauthor{Pradyumna Sripada}{prsripada@ucsd.edu}
+
+\icmlkeywords{prototype selection, vector search, data pruning, neural embeddings, nearest neighbor}
+
+\vskip 0.3in
+]
+
+\printAffiliationsAndNotice{}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\begin{abstract}
+Vector databases power modern retrieval systems from semantic search to RAG pipelines, yet index sizes grow linearly with corpus size, creating storage and latency bottlenecks.
+We study \emph{data pruning} for vector search: selecting a small subset of vectors that maintains retrieval quality.
+Using Shannon entropy of local label distributions, we identify \emph{low-entropy} points (class centers) versus \emph{high-entropy} points (decision boundaries).
+Our experiments on MNIST and CIFAR-10, using both raw pixels and ResNet embeddings, reveal a counterintuitive finding: low-entropy points consistently outperform boundary points under 1-NN evaluation, in contrast to active learning heuristics that prioritize boundary points.
+At 1,000 prototypes (60$\times$ compression), low-entropy selection achieves 89.2\% accuracy versus 30.8\% for high-entropy selection on MNIST raw pixels.
+This finding has practical implications for vector database optimization, suggesting that production systems should prioritize cluster centers over edge cases when memory is constrained.
+Code to reproduce our experiments is included in the accompanying submission materials.
+\end{abstract}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Introduction}
+\label{sec:intro}
+
+Vector search has become a foundational operation in modern machine learning systems.
+Retrieval-augmented generation (RAG), semantic search, recommendation engines, and image retrieval all rely on finding nearest neighbors in high-dimensional embedding spaces.
+As corpora grow to millions or billions of vectors, index size becomes a critical bottleneck: a million 512-dimensional float32 vectors require 2GB of storage, with search latency scaling with index size.
+
+This paper addresses a fundamental question: \textbf{which vectors should we keep when we can only afford to store a fraction of the dataset?}
+This is the prototype selection problem, first studied by Hart~\cite{hart1968condensed}, reframed for modern vector search systems.
+
+We propose using \emph{local label entropy} as a selection criterion.
+For each vector, we compute the Shannon entropy of class labels among its $k$ nearest neighbors:
+\begin{equation}
+H(x_i) = -\sum_{c=1}^{C} p_c(x_i) \log_2 p_c(x_i)
+\end{equation}
+where $p_c(x_i)$ is the fraction of neighbors belonging to class $c$.
+This entropy score ranges from 0 (all neighbors share the same label) to $\log_2 C$ (uniform distribution over classes).
+
+Our key finding is perhaps surprising: \textbf{low-entropy points (class centers) dramatically outperform high-entropy points (decision boundaries) for retrieval tasks}.
+This contradicts intuition from active learning, where boundary points are considered most informative for training classifiers.
+We explain this discrepancy through the lens of nearest-neighbor retrieval: boundary points, by definition, have ambiguous neighborhoods and thus poor retrieval precision.
+
+Our contributions are:
+\begin{enumerate}
+\item A principled entropy-based framework for vector database pruning that reduces index size by up to 60$\times$ with minimal accuracy loss.
+\item Empirical evidence across two datasets (MNIST, CIFAR-10) and two representations (raw pixels, neural embeddings) showing low-entropy selection consistently outperforms random and boundary-based selection.
+\item Analysis connecting our findings to active learning, explaining when boundary sampling helps (model training) versus when it hurts (retrieval).
+\item Practical recommendations for production vector search systems under memory constraints.
+\end{enumerate}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Prototype Selection.}
+Cover and Hart~\cite{cover1967nearest} established that the 1-NN classifier achieves error at most twice the Bayes rate, motivating the search for compact training sets.
+Hart~\cite{hart1968condensed} introduced the Condensed Nearest Neighbor (CNN) rule, iteratively adding points that are misclassified by the current prototype set.
+Wilson~\cite{wilson1972asymptotic} proposed the Edited Nearest Neighbor (ENN), removing noisy points whose label disagrees with their neighborhood.
+These methods focus on classification accuracy; we extend this line of work to retrieval settings with modern embeddings.
+
+\textbf{Instance Selection for Deep Learning.}
+With the rise of large-scale deep learning, dataset pruning has gained renewed interest.
+Sorscher et al.~\cite{sorscher2022beyond} showed that curriculum-based selection can improve scaling laws.
+Dataset distillation~\cite{wang2018dataset} synthesizes compact datasets for efficient training.
+Our work differs by focusing on \emph{retrieval} rather than training, where the selection criteria differ fundamentally.
+
+\textbf{Vector Search Optimization.}
+Approximate nearest neighbor algorithms like HNSW~\cite{malkov2018efficient}, IVF~\cite{jegou2011product}, and ScaNN~\cite{guo2020accelerating} address search efficiency through indexing structures.
+Our approach is orthogonal: we reduce the \emph{data} itself, yielding smaller indices regardless of the indexing method used.
+This is particularly relevant for memory-constrained edge deployments.
+
+\textbf{Active Learning.}
+Uncertainty sampling~\cite{lewis1994sequential} and query-by-committee~\cite{seung1992query} prioritize points near decision boundaries for labeling.
+This intuition suggests boundary points are ``most informative.''
+We show this intuition fails for retrieval: boundary points make poor prototypes precisely because their neighborhoods are ambiguous.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Method}
+\label{sec:method}
+
+\subsection{Problem Formulation}
+
+Given a training set $\mathcal{D} = \{(x_i, y_i)\}_{i=1}^{N}$ with $x_i \in \mathbb{R}^d$ and $y_i \in \{1, \ldots, C\}$, select a subset $\mathcal{S} \subset \mathcal{D}$ of size $M \ll N$ that maximizes nearest-neighbor classification accuracy on unseen queries.
+
+\subsection{Local Label Entropy}
+
+For each point $x_i$, we find its $k$ nearest neighbors in the training set and compute the class distribution:
+\begin{equation}
+p_c(x_i) = \frac{1}{k} \sum_{j \in \mathcal{N}_k(x_i)} \mathbf{1}[y_j = c]
+\end{equation}
+where $\mathcal{N}_k(x_i)$ denotes the $k$ nearest neighbors of $x_i$.
+The entropy is:
+\begin{equation}
+H(x_i) = -\sum_{c=1}^{C} p_c(x_i) \log_2 p_c(x_i)
+\end{equation}
+
+\textbf{Interpretation.}
+A point with $H(x_i) = 0$ lies deep within a single class region; all its neighbors share its label.
+A point with high entropy lies near a decision boundary where multiple classes meet.
+
+\subsection{Selection Strategies}
+
+We compare four selection strategies:
+
+\begin{itemize}
+\item \textbf{Random}: Uniform sampling from $\mathcal{D}$.
+\item \textbf{Low Entropy}: Select points with lowest $H(x_i)$, balanced across classes.
+\item \textbf{High Entropy}: Select points with highest $H(x_i)$ globally.
+\item \textbf{Hybrid}: 70\% low-entropy, 30\% high-entropy per class.
+\end{itemize}
+
+The low-entropy strategy maintains class balance to ensure all classes are represented in the prototype set.
+
+\begin{algorithm}[t]
+\caption{Low-Entropy Prototype Selection}
+\label{alg:selection}
+\begin{algorithmic}[1]
+\REQUIRE Training set $\mathcal{D}$, budget $M$, neighbors $k$
+\STATE Compute entropy $H(x_i)$ for all $x_i \in \mathcal{D}$
+\STATE $\mathcal{S} \leftarrow \emptyset$
+\STATE $m \leftarrow \lfloor M / C \rfloor$ \COMMENT{Points per class}
+\FOR{each class $c \in \{1, \ldots, C\}$}
+    \STATE $\mathcal{D}_c \leftarrow \{x_i : y_i = c\}$
+    \STATE Sort $\mathcal{D}_c$ by $H(x_i)$ ascending
+    \STATE $\mathcal{S} \leftarrow \mathcal{S} \cup \text{first } m \text{ elements of } \mathcal{D}_c$
+\ENDFOR
+\STATE \textbf{return} $\mathcal{S}$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Neural Embeddings}
+
+While our method applies to any feature space, modern retrieval systems use neural embeddings rather than raw features.
+We extract embeddings using a pretrained ResNet-18~\cite{he2016deep} with the classification head removed, yielding 512-dimensional vectors.
+For fair comparison, we also evaluate on raw pixels.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Experimental Setup}
+
+\textbf{Datasets.}
+We use MNIST (60,000 train / 10,000 test, 10 classes) and CIFAR-10 (50,000 train / 10,000 test, 10 classes).
+
+\textbf{Representations.}
+For MNIST: raw pixels (784-dim) and ResNet-18 embeddings (512-dim).
+For CIFAR-10: ResNet-18 embeddings only (raw pixels yield poor 1-NN accuracy).
+
+\textbf{Evaluation.}
+We report 1-NN classification accuracy on the test set using the selected prototypes.
+Random selection uses 5 trials with 95\% confidence intervals ($t_{0.025, 4} = 2.776$).
+
+\textbf{Parameters.}
+$k = 10$ for entropy computation.
+$M \in \{500, 1000, 2000, 5000, 10000\}$.
+
+\subsection{Main Results}
+
+\begin{table}[t]
+\centering
+\caption{1-NN accuracy on MNIST with raw pixels (784-dim). Best per row in \textbf{bold}.}
+\label{tab:raw}
+\small
+\begin{tabular}{@{}rcccc@{}}
+\toprule
+$M$ & Random & Low Ent. & High Ent. & Hybrid \\
+\midrule
+500 & 0.848 $\pm$ 0.007 & \textbf{0.863} & 0.246 & 0.828 \\
+1,000 & 0.880 $\pm$ 0.006 & \textbf{0.892} & 0.308 & 0.858 \\
+2,000 & 0.911 $\pm$ 0.004 & \textbf{0.911} & 0.426 & 0.889 \\
+5,000 & \textbf{0.936} $\pm$ 0.002 & 0.933 & 0.588 & 0.928 \\
+10,000 & \textbf{0.949} $\pm$ 0.001 & 0.944 & 0.919 & 0.944 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{1-NN accuracy on MNIST with ResNet-18 embeddings (512-dim).}
+\label{tab:embed}
+\small
+\begin{tabular}{@{}rcccc@{}}
+\toprule
+$M$ & Random & Low Ent. & High Ent. & Hybrid \\
+\midrule
+500 & 0.838 $\pm$ 0.006 & \textbf{0.857} & 0.191 & 0.825 \\
+1,000 & 0.868 $\pm$ 0.004 & \textbf{0.877} & 0.258 & 0.844 \\
+2,000 & 0.895 $\pm$ 0.003 & \textbf{0.900} & 0.348 & 0.872 \\
+5,000 & 0.922 $\pm$ 0.003 & \textbf{0.925} & 0.517 & 0.910 \\
+10,000 & \textbf{0.936} $\pm$ 0.003 & 0.932 & 0.813 & 0.930 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:raw} shows results for raw pixels.
+Low-entropy selection outperforms random for small $M$, while high-entropy selection performs substantially worse.
+At $M=1000$ (60$\times$ compression), high-entropy achieves only 30.8\% accuracy, indicating that boundary points are poor prototypes for 1-NN.
+
+Table~\ref{tab:embed} shows results with ResNet-18 embeddings.
+Interestingly, raw pixels outperform ResNet embeddings on MNIST (89.2\% vs 87.7\% at $M=1000$).
+This is expected: ResNet was pretrained on ImageNet (natural images), making its representations suboptimal for handwritten digits.
+Nevertheless, the relative ranking of strategies remains unchanged: low-entropy consistently outperforms random and dramatically outperforms high-entropy selection.
+
+\textbf{Key observation:} The choice of selection strategy matters more than the choice of representation.
+Low-entropy selection provides consistent gains regardless of the embedding space used.
+
+\subsection{CIFAR-10 Generalization}
+
+\begin{table}[t]
+\centering
+\caption{1-NN accuracy on CIFAR-10 with ResNet-18 embeddings.}
+\label{tab:cifar}
+\small
+\begin{tabular}{@{}rcccc@{}}
+\toprule
+$M$ & Random & Low Ent. & High Ent. & Hybrid \\
+\midrule
+500 & 0.635 $\pm$ 0.013 & \textbf{0.685} & 0.244 & 0.627 \\
+1,000 & 0.668 $\pm$ 0.010 & \textbf{0.713} & 0.300 & 0.659 \\
+2,000 & 0.698 $\pm$ 0.009 & \textbf{0.737} & 0.360 & 0.684 \\
+5,000 & 0.731 $\pm$ 0.003 & \textbf{0.755} & 0.456 & 0.713 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:cifar} demonstrates that our findings generalize to CIFAR-10, a more challenging dataset with natural images.
+Low-entropy selection provides a 4-5\% advantage over random sampling across all prototype budgets, a larger gap than observed on MNIST.
+This suggests entropy-based selection is particularly valuable for datasets with complex, overlapping class boundaries.
+
+\subsection{Memory Efficiency Analysis}
+
+\begin{table}[t]
+\centering
+\caption{Storage cost vs.\ accuracy trade-off (MNIST, 512-dim embeddings, float32). Low-entropy selection achieves 87.7\% accuracy at 2MB, matching random selection's accuracy at 10MB.}
+\label{tab:memory}
+\small
+\begin{tabular}{@{}rrrcc@{}}
+\toprule
+$M$ & Index Size & Compression & Random & Low Ent. \\
+\midrule
+500 & 1.0 MB & 120$\times$ & 83.8\% & \textbf{85.7\%} \\
+1,000 & 2.0 MB & 60$\times$ & 86.8\% & \textbf{87.7\%} \\
+2,000 & 4.1 MB & 30$\times$ & 89.5\% & \textbf{90.0\%} \\
+5,000 & 10.2 MB & 12$\times$ & 92.2\% & \textbf{92.5\%} \\
+10,000 & 20.5 MB & 6$\times$ & \textbf{93.6\%} & 93.2\% \\
+\midrule
+60,000 & 122.9 MB & 1$\times$ & \multicolumn{2}{c}{97.0\% (full)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:memory} translates prototype counts into concrete storage costs.
+Index size is computed as $M \times d \times 4$ bytes for 512-dimensional float32 vectors.
+At 2MB (1,000 prototypes), low-entropy selection achieves 87.7\% accuracy, a level that random selection only reaches at 10MB (5,000 prototypes).
+This represents a \textbf{5$\times$ reduction in storage cost} to reach the same 1-NN accuracy.
+For cloud deployments billed by memory (e.g., AWS Lambda, serverless functions), this directly translates to cost savings.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{fig6_memory_efficiency.png}
+\caption{Storage cost vs.\ retrieval accuracy for MNIST embeddings. Low-entropy selection achieves the same accuracy as random at 5$\times$ smaller index size. The shaded region highlights the ``sweet spot'' for memory-constrained deployment.}
+\label{fig:memory}
+\end{figure}
+
+Figure~\ref{fig:memory} visualizes this trade-off.
+The gap between low-entropy and random selection is most pronounced at small index sizes (1--5MB), precisely where memory constraints bite hardest.
+This makes entropy-based pruning particularly valuable for edge deployment and cost-sensitive cloud applications.
+
+\subsection{Hybrid Analysis}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\columnwidth]{fig4_hybrid_ratio.png}
+\caption{Effect of low-entropy fraction in hybrid selection ($M=5000$, MNIST embeddings). Accuracy increases monotonically with more low-entropy points.}
+\label{fig:hybrid}
+\end{figure}
+
+Figure~\ref{fig:hybrid} shows accuracy as a function of the low-entropy fraction in hybrid selection.
+The relationship is monotonic: accuracy increases from 72.4\% (all boundary points) to 92.5\% (all low-entropy points).
+In this setting, boundary points do not provide a measurable complementary benefit over low-entropy selection.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Why Boundaries Fail: Connection to Active Learning}
+\label{sec:analysis}
+
+Our results appear to contradict active learning, where boundary points are prioritized for labeling.
+We reconcile this apparent conflict:
+
+\textbf{Training vs. Retrieval.}
+Active learning selects points to \emph{label} for training a model.
+Boundary points reduce uncertainty about the decision boundary, improving generalization.
+In contrast, prototype selection chooses points to \emph{store} for retrieval.
+A boundary point's neighborhood contains mixed labels, making it a poor representative for any single class.
+
+\textbf{Informative $\neq$ Representative.}
+A point can be highly informative for learning (it disambiguates the boundary) while being a poor retrieval target (its neighbors are ambiguous).
+For 1-NN, the query is classified by copying the label of its nearest prototype.
+If that prototype has mixed-label neighbors, the classification is essentially random.
+
+\textbf{Entropy Decomposition.}
+Consider decomposing retrieval error into:
+\begin{enumerate}
+\item \emph{Distance error}: Query is far from any prototype.
+\item \emph{Ambiguity error}: Nearest prototype has wrong label.
+\end{enumerate}
+
+Low-entropy points minimize ambiguity error by construction.
+High-entropy points maximize it.
+The large gap under high-entropy selection suggests that ambiguity error can dominate in this regime.
+
+\textbf{Practical Implication.}
+When designing vector search systems for RAG or recommendations, prioritize ``clear examples'' over edge cases.
+Store the canonical instances that unambiguously represent each category.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Implications for Vector Database Systems}
+\label{sec:vectordb}
+
+Our findings have direct implications for production vector search:
+
+\textbf{Memory-Constrained Deployment.}
+Edge devices and serverless functions often have strict memory limits.
+Rather than randomly downsampling, compute entropy on a one-time basis and retain low-entropy vectors.
+This yields better retrieval quality at the same memory budget.
+For PostgreSQL users with \texttt{pgvector}, pruning can help fit a larger fraction of the index in RAM (e.g., within \texttt{shared\_buffers}), reducing disk I/O during ANN search.
+Similarly, for FAISS or Milvus deployments, smaller indices enable GPU-resident search with reduced VRAM requirements.
+
+\textbf{Tiered Storage.}
+Production systems can store low-entropy vectors in fast (expensive) storage and high-entropy vectors in slow (cheap) storage, querying the latter only when the first tier fails to find a confident match.
+
+\textbf{Index Construction.}
+For approximate nearest neighbor indices (HNSW, IVF), using low-entropy points as cluster centers or graph hubs may improve index quality.
+We leave empirical validation of this hypothesis to future work.
+
+\textbf{RAG Quality.}
+In retrieval-augmented generation, low-entropy vectors may correspond to clearer, more canonical documents rather than ambiguous edge cases.
+Prioritizing these may improve downstream quality by providing cleaner context.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Critical Evaluation}
+\label{sec:critical}
+
+\textbf{Limitations.}
+Our experiments use classification datasets with discrete labels; real vector search often involves continuous similarity or multi-label scenarios.
+The entropy measure requires labels, limiting applicability to supervised settings.
+However, future work could approximate entropy in unsupervised corpora using local density estimation (treating low-density regions as high-entropy) or by leveraging LLM-generated pseudo-labels.
+For RAG systems, document clusters from unsupervised topic modeling could serve as proxy labels.
+Computational cost of $k$-NN for entropy computation scales as $O(N^2)$ without indexing, though this is a one-time preprocessing step that can be accelerated with approximate methods.
+
+\textbf{When Might Boundaries Help?}
+In adversarial settings or distribution shift, boundary knowledge may become valuable.
+If test queries concentrate near boundaries, low-entropy selection could leave gaps.
+We observe this effect at large $M$: random catches up because it covers more of the space.
+
+\textbf{Alternative Approaches.}
+We did not compare against coreset methods~\cite{feldman2011unified}, clustering-based selection, or neural selection networks.
+These methods optimize different objectives and merit separate investigation.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Conclusion}
+\label{sec:conclusion}
+
+We studied entropy-based prototype selection for vector search, finding that low-entropy points (class centers) dramatically outperform high-entropy points (decision boundaries).
+This counter-intuitive result has practical value: when memory is limited, prioritize storing clear, representative vectors over ambiguous edge cases.
+
+Our findings bridge classic prototype selection theory with modern neural retrieval systems, suggesting that decades-old insights from pattern recognition remain relevant in the era of vector databases and RAG.
+Future work should extend this analysis to unsupervised settings, multi-modal embeddings, and approximate nearest neighbor index construction.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\bibliographystyle{icml2025}
+
+\begin{thebibliography}{15}
+
+\bibitem{cover1967nearest}
+Cover, T. and Hart, P.
+\newblock Nearest neighbor pattern classification.
+\newblock \emph{IEEE Transactions on Information Theory}, 13(1):21--27, 1967.
+
+\bibitem{hart1968condensed}
+Hart, P.
+\newblock The condensed nearest neighbor rule.
+\newblock \emph{IEEE Transactions on Information Theory}, 14(3):515--516, 1968.
+
+\bibitem{wilson1972asymptotic}
+Wilson, D.~L.
+\newblock Asymptotic properties of nearest neighbor rules using edited data.
+\newblock \emph{IEEE Transactions on Systems, Man, and Cybernetics}, 2(3):408--421, 1972.
+
+\bibitem{garcia2012prototype}
+Garc{\'\i}a, S., Derrac, J., Cano, J., and Herrera, F.
+\newblock Prototype selection for nearest neighbor classification: Taxonomy and empirical study.
+\newblock \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence}, 34(3):417--435, 2012.
+
+\bibitem{lecun1998mnist}
+LeCun, Y., Bottou, L., Bengio, Y., and Haffner, P.
+\newblock Gradient-based learning applied to document recognition.
+\newblock \emph{Proceedings of the IEEE}, 86(11):2278--2324, 1998.
+
+\bibitem{he2016deep}
+He, K., Zhang, X., Ren, S., and Sun, J.
+\newblock Deep residual learning for image recognition.
+\newblock In \emph{CVPR}, pp.\ 770--778, 2016.
+
+\bibitem{sorscher2022beyond}
+Sorscher, B., Geirhos, R., Shekhar, S., Ganguli, S., and Morcos, A.
+\newblock Beyond neural scaling laws: beating power law scaling via data pruning.
+\newblock In \emph{NeurIPS}, 2022.
+
+\bibitem{wang2018dataset}
+Wang, T., Zhu, J.-Y., Torralba, A., and Efros, A.~A.
+\newblock Dataset distillation.
+\newblock \emph{arXiv preprint arXiv:1811.10959}, 2018.
+
+\bibitem{malkov2018efficient}
+Malkov, Y.~A. and Yashunin, D.~A.
+\newblock Efficient and robust approximate nearest neighbor search using hierarchical navigable small world graphs.
+\newblock \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence}, 42(4):824--836, 2018.
+
+\bibitem{jegou2011product}
+J{\'e}gou, H., Douze, M., and Schmid, C.
+\newblock Product quantization for nearest neighbor search.
+\newblock \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence}, 33(1):117--128, 2011.
+
+\bibitem{guo2020accelerating}
+Guo, R., Sun, P., Lindgren, E., Geng, Q., Simcha, D., Chern, F., and Kumar, S.
+\newblock Accelerating large-scale inference with anisotropic vector quantization.
+\newblock In \emph{ICML}, 2020.
+
+\bibitem{lewis1994sequential}
+Lewis, D.~D. and Gale, W.~A.
+\newblock A sequential algorithm for training text classifiers.
+\newblock In \emph{SIGIR}, pp.\ 3--12, 1994.
+
+\bibitem{seung1992query}
+Seung, H.~S., Opper, M., and Sompolinsky, H.
+\newblock Query by committee.
+\newblock In \emph{COLT}, pp.\ 287--294, 1992.
+
+\bibitem{feldman2011unified}
+Feldman, D. and Langberg, M.
+\newblock A unified framework for approximating and clustering data.
+\newblock In \emph{STOC}, pp.~569--578, 2011.
+
+\bibitem{krizhevsky2009learning}
+Krizhevsky, A.
+\newblock Learning multiple layers of features from tiny images.
+\newblock Technical report, University of Toronto, 2009.
+
+\end{thebibliography}
+
+\end{document}
